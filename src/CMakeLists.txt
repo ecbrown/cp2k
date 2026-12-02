@@ -198,6 +198,11 @@ foreach(cp2k_prog ${CP2K_PROGS_F})
     ${cp2k_prog} PROPERTIES COMPILE_DEFINITIONS __SHORT_FILE__="${cp2k_prog}")
 endforeach()
 
+set_source_files_properties(
+  qtaim/QTAIM.c
+  PROPERTIES C_STANDARD 17
+             COMPILE_DEFINITIONS "QTAIM_HAVE_SYSTEM_BLAS_LAPACK=1")
+
 if(BUILD_SHARED_LIBS)
   add_library(cp2k SHARED
               "${CP2K_SRCS};${CP2K_SRCS_C};${CP2K_SRCS_GPU};${CP2K_SRCS_CPP}")
@@ -251,6 +256,7 @@ include_directories(
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/common>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/motion>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/dbm>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/qtaim>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/mod_files>)
 
 add_library(cp2k_link_libs INTERFACE)

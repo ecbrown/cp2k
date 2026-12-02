@@ -2432,6 +2432,54 @@ CONTAINS
       CALL section_release(print_key)
 
       CALL cp_print_key_section_create( &
+         print_key, __LOCATION__, name="QTAIM", &
+         description="Perform in-memory Quantum Theory of Atoms in Molecules (QTAIM) and local 3D "// &
+         "punctured-Maxwell Interacting Quantum Atoms (IQA) analysis via the embedded ISO C17 "// &
+         "QTAIM library, including automatic GTH <EDF> core-electron restoration, periodic "// &
+         "Gamma-centered k-point selection, and optional QTAIM-WFX-3.0 export.", &
+         print_level=debug_print_level + 1, &
+         filename="__STD_OUT__", &
+         add_last=add_last_numeric)
+      CALL keyword_create(keyword, __LOCATION__, name="IQA", &
+                          description="Compute local 3D punctured-Maxwell IQA atomic energies.", &
+                          usage="IQA {LOGICAL}", &
+                          default_l_val=.TRUE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="WRITE_WFX", &
+                          description="Export a QTAIM-WFX-3.0 wavefunction file and verify round-trip parity.", &
+                          usage="WRITE_WFX {LOGICAL}", &
+                          default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="WFX_FILENAME", &
+                          description="Optional explicit path for the exported QTAIM-WFX-3.0 file.", &
+                          usage="WFX_FILENAME my_system.wfx", &
+                          type_of_var=lchar_t, default_lc_val="")
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="N_THETA", &
+                          description="Number of polar Gauss-Legendre rays per atomic basin.", &
+                          usage="N_THETA 24", &
+                          default_i_val=24)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="N_PHI", &
+                          description="Number of azimuthal rays per atomic basin.", &
+                          usage="N_PHI 48", &
+                          default_i_val=48)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
+      CALL keyword_create(keyword, __LOCATION__, name="N_RAD", &
+                          description="Number of radial Gauss-Legendre quadrature nodes per ray.", &
+                          usage="N_RAD 64", &
+                          default_i_val=64)
+      CALL section_add_keyword(print_key, keyword)
+      CALL keyword_release(keyword)
+      CALL section_add_subsection(section, print_key)
+      CALL section_release(print_key)
+
+      CALL cp_print_key_section_create( &
          print_key, __LOCATION__, name="SCCS", &
          description="Controls the printing for the SCCS models", &
          print_level=high_print_level, &

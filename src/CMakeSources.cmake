@@ -573,6 +573,7 @@ list(
   qs_cdft_utils.F
   qs_charge_mixing.F
   qs_chargemol.F
+  qtaim_cp2k_bridge.F
   qs_charges_types.F
   qs_cneo_ggrid.F
   qs_cneo_methods.F
@@ -1571,6 +1572,8 @@ list(
   grpp/grpp_utils.c)
 
 list(APPEND CP2K_SRCS_F grpp/libgrpp.F)
+
+list(APPEND CP2K_SRCS_C qtaim/QTAIM.c)
 
 set(CP2K_SRCS_CPP torch_c_api.cpp ace_c_api.cpp)
 

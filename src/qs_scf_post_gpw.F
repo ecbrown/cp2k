@@ -146,6 +146,7 @@ MODULE qs_scf_post_gpw
    USE pw_types,                        ONLY: pw_c1d_gs_type,&
                                               pw_r3d_rs_type
    USE qs_chargemol,                    ONLY: write_wfx
+   USE qtaim_cp2k_bridge,               ONLY: write_qtaim_analysis
    USE qs_charges_types,                ONLY: qs_charges_type
    USE qs_collocate_density,            ONLY: calculate_rho_resp_all,&
                                               calculate_wavefunction
@@ -2323,8 +2324,8 @@ CONTAINS
       TYPE(qs_subsys_type), POINTER                      :: subsys
       TYPE(scf_control_type), POINTER                    :: scf_control
       TYPE(section_vals_type), POINTER                   :: casino_section, dft_section, &
-                                                            dos_section, input, sprint_section, &
-                                                            trexio_section
+                                                            dos_section, input, qtaim_section, &
+                                                            sprint_section, trexio_section
 
       CALL timeset(routineN, handle)
 
@@ -2332,7 +2333,7 @@ CONTAINS
                mo_coeff_deriv, mo_eigenvalues, mos, atomic_kind_set, qs_kind_set, &
                particle_set, rho, ks_rmpv, matrix_s, scf_control, dft_section, &
                molecule_set, input, particles, subsys, rho_r, unoccupied_orbs, &
-               unoccupied_evals, casino_section, dos_section)
+               unoccupied_evals, casino_section, dos_section, qtaim_section)
 
       logger => cp_get_default_logger()
       output_unit = cp_logger_get_default_io_unit(logger)
@@ -2397,6 +2398,12 @@ CONTAINS
                       cp_p_file)) THEN
                CPWARN("Chargemol .wfx format output is not possible for k-point calculations.")
             END IF
+         END IF
+
+         ! In-memory QTAIM + 3D punctured-Maxwell IQA analysis
+         qtaim_section => section_vals_get_subs_vals(dft_section, "PRINT%QTAIM")
+         IF (BTEST(cp_print_key_should_output(logger%iter_info, qtaim_section, ""), cp_p_file)) THEN
+            CALL write_qtaim_analysis(qs_env, qtaim_section)
          END IF
 
          ! K-point MO wavefunction dump
