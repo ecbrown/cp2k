@@ -199,7 +199,7 @@ foreach(cp2k_prog ${CP2K_PROGS_F})
 endforeach()
 
 set_source_files_properties(
-  qtaim/QTAIM.c
+  qtaim/QTAIM.c qtaim/qtaim_host_basins.c
   PROPERTIES C_STANDARD 17
              COMPILE_DEFINITIONS "QTAIM_HAVE_SYSTEM_BLAS_LAPACK=1")
 

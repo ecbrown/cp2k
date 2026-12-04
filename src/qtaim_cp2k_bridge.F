@@ -227,20 +227,23 @@ MODULE qtaim_cp2k_bridge
          INTEGER(C_INT32_T)                 :: n_found
       END FUNCTION qtaim_find_critical_points
 
-      FUNCTION qtaim_integrate_basins_sym(ctx, wfn, n_theta, n_phi, n_rad, compute_iqa, &
-                                          sym_mode, unfold_full_orbit, atoms_out, &
-                                          n_unique_computed_out, delta_pair_out, summary_out) &
-         BIND(C, NAME="qtaim_integrate_basins_sym") RESULT(rc)
+      FUNCTION qtaim_host_integrate_basins(ctx, wfn, atomic_Z, atom_xyz, n_theta, n_phi, n_rad, &
+                                           compute_iqa, sym_mode, unfold_full_orbit, atoms_out, &
+                                           n_unique_computed_out, delta_pair_out, summary_out, &
+                                           report_out9, n_unconverged_atoms_out) &
+         BIND(C, NAME="qtaim_host_integrate_basins") RESULT(rc)
          IMPORT :: C_DOUBLE, C_INT32_T, C_PTR, qtaim_atom_result_c
          TYPE(C_PTR), VALUE                       :: ctx, wfn
+         REAL(C_DOUBLE), INTENT(IN)               :: atomic_Z(*), atom_xyz(*)
          INTEGER(C_INT32_T), VALUE                :: n_theta, n_phi, n_rad, compute_iqa
          INTEGER(C_INT32_T), VALUE                :: sym_mode, unfold_full_orbit
          TYPE(qtaim_atom_result_c), INTENT(OUT)   :: atoms_out(*)
          INTEGER(C_INT32_T), INTENT(OUT)          :: n_unique_computed_out
          TYPE(C_PTR), VALUE                       :: delta_pair_out
-         REAL(C_DOUBLE), INTENT(OUT)              :: summary_out(4)
+         REAL(C_DOUBLE), INTENT(OUT)              :: summary_out(4), report_out9(9, *)
+         INTEGER(C_INT32_T), INTENT(OUT)          :: n_unconverged_atoms_out
          INTEGER(C_INT32_T)                       :: rc
-      END FUNCTION qtaim_integrate_basins_sym
+      END FUNCTION qtaim_host_integrate_basins
 
       FUNCTION qtaim_select_kgrid_auto(n_atoms, atom_xyz, lat_vec9, is_metallic, &
                                        dim_periodic_out, nk_out3) &
@@ -331,7 +334,8 @@ CONTAINS
       INTEGER(C_INT32_T) :: backend, check_unit, compute_iqa, cryst_dim, cryst_euler, &
          cryst_is_met, cryst_nbrc(4), cryst_nk(3), cryst_nkpts, dim_periodic, euler_char, &
          fmt_wfx, is_metallic, max_cps, n_cps, n_edf, n_mo_final, n_prims, n_threads, &
-         n_theta, n_phi, n_rad, n_unique, n_unique_wfx, nbrc(4), nk_auto(3), perm_rep, &
+         n_theta, n_phi, n_rad, n_unconv, n_unconv_wfx, n_unique, n_unique_wfx, nbrc(4), &
+         nk_auto(3), perm_rep, &
          perm_wfx, rc, stat_a, stat_b, stat_out, stat_wfx
       INTEGER(C_INT32_T), ALLOCATABLE, DIMENSION(:)      :: edf_atom, edf_type, prim_ctr, prim_typ
       INTEGER(C_INT32_T), ALLOCATABLE, DIMENSION(:, :), &
@@ -346,7 +350,7 @@ CONTAINS
       REAL(C_DOUBLE), ALLOCATABLE, DIMENSION(:)          :: atomic_z, edf_coeff, edf_exp, &
                                                             mo_occ_final, prim_exp, zeff_arr
       REAL(C_DOUBLE), ALLOCATABLE, DIMENSION(:, :)       :: atom_xyz, cryst_atoms, cryst_atoms_c1, &
-                                                            mo_prim_final
+                                                            mo_prim_final, report, report_wfx
       REAL(KIND=dp)                                      :: homo_ev, lumo_ev, max_occ, occ_val, zeff
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: raw_mos
       TYPE(cell_type), POINTER                           :: cell
@@ -641,43 +645,53 @@ CONTAINS
                      compute_iqa = 0_C_INT32_T
                   END IF
 
-                  ALLOCATE (atoms_res(n_atoms))
-                  rc = qtaim_integrate_basins_sym(ctx, wfn, n_theta, n_phi, n_rad, compute_iqa, &
-                                                  QTAIM_SYM_MAXIMAL, 1_C_INT32_T, atoms_res, &
-                                                  n_unique, C_NULL_PTR, summary)
-
-                  sum_n = 0.0_C_DOUBLE
-                  sum_l = 0.0_C_DOUBLE
-                  sum_eiqa = 0.0_C_DOUBLE
-                  WRITE (iw, '(T2,A,I0,A,I0,A)') &
-                     'QTAIM| Atomic Basins & 3D Punctured-Maxwell IQA (unique integrated: ', &
-                     n_unique, '/', n_atoms, '):'
-                  WRITE (iw, '(T2,A)') &
-                     '  Atom  Sym    Z       N(Omega)       Q(Omega)        G(Ha)          L(Ha)         V_IQA(Ha)      E_IQA(Ha)'
-                  DO iatom = 1, n_atoms
-                     sum_n = sum_n + atoms_res(iatom)%N
-                     sum_l = sum_l + atoms_res(iatom)%L
-                     sum_eiqa = sum_eiqa + atoms_res(iatom)%E_IQA
-                     WRITE (iw, '(T2,I5,3X,A2,1X,F5.1,2F15.8,4F15.8)') &
-                        iatom, atom_sym(iatom), atoms_res(iatom)%nuclear_charge, &
-                        atoms_res(iatom)%N, atoms_res(iatom)%q, atoms_res(iatom)%G, &
-                        atoms_res(iatom)%L, atoms_res(iatom)%V_IQA, atoms_res(iatom)%E_IQA
-                  END DO
-                  WRITE (iw, '(T2,A,F15.8,A,ES13.5,A,ES13.5)') &
-                     'QTAIM| Sum N(Omega) = ', sum_n, &
-                     ', Closure dN = ', sum_n - target_nelec, &
-                     ', Sum L(Omega) = ', sum_l
-                  IF (do_iqa) THEN
-                     IF (n_edf == 0_C_INT32_T .AND. ASSOCIATED(energy)) THEN
-                        WRITE (iw, '(T2,A,F16.8,A,F16.8,A,ES13.5)') &
-                           'QTAIM| Sum E_IQA = ', sum_eiqa, &
-                           ' Ha, CP2K E_tot = ', energy%total, &
-                           ' Ha, dE = ', sum_eiqa - REAL(energy%total, C_DOUBLE)
-                     ELSE
-                        WRITE (iw, '(T2,A,F16.8,A)') &
-                           'QTAIM| Sum E_IQA = ', sum_eiqa, ' Ha'
+                  ALLOCATE (atoms_res(n_atoms), report(9, n_atoms))
+                  rc = qtaim_host_integrate_basins(ctx, wfn, atomic_z, atom_xyz, n_theta, n_phi, &
+                                                   n_rad, compute_iqa, QTAIM_SYM_MAXIMAL, &
+                                                   1_C_INT32_T, atoms_res, n_unique, C_NULL_PTR, &
+                                                   summary, report, n_unconv)
+                  IF (rc /= QTAIM_OK) THEN
+                     WRITE (iw, '(T2,A,I0)') &
+                        'QTAIM| WARNING: basin integration failed, no atomic results, status=', rc
+                     CPWARN("QTAIM basin integration failed; no atomic results were produced")
+                     DEALLOCATE (atoms_res)
+                  ELSE
+                     sum_n = 0.0_C_DOUBLE
+                     sum_l = 0.0_C_DOUBLE
+                     sum_eiqa = 0.0_C_DOUBLE
+                     WRITE (iw, '(T2,A,I0,A,I0,A)') &
+                        'QTAIM| Atomic Basins & 3D Punctured-Maxwell IQA (unique integrated: ', &
+                        n_unique, '/', n_atoms, '):'
+                     WRITE (iw, '(T2,A)') &
+                        '  Atom  Sym    Z       N(Omega)       Q(Omega)        G(Ha)'// &
+                        '          L(Ha)         V_IQA(Ha)      E_IQA(Ha)'
+                     DO iatom = 1, n_atoms
+                        sum_n = sum_n + atoms_res(iatom)%N
+                        sum_l = sum_l + atoms_res(iatom)%L
+                        sum_eiqa = sum_eiqa + atoms_res(iatom)%E_IQA
+                        WRITE (iw, '(T2,I5,3X,A2,1X,F5.1,2F15.8,4F15.8)') &
+                           iatom, atom_sym(iatom), atoms_res(iatom)%nuclear_charge, &
+                           atoms_res(iatom)%N, atoms_res(iatom)%q, atoms_res(iatom)%G, &
+                           atoms_res(iatom)%L, atoms_res(iatom)%V_IQA, atoms_res(iatom)%E_IQA
+                     END DO
+                     WRITE (iw, '(T2,A,F15.8,A,ES13.5,A,ES13.5)') &
+                        'QTAIM| Sum N(Omega) = ', sum_n, &
+                        ', Closure dN = ', sum_n - target_nelec, &
+                        ', Sum L(Omega) = ', sum_l
+                     IF (do_iqa) THEN
+                        IF (n_edf == 0_C_INT32_T .AND. ASSOCIATED(energy)) THEN
+                           WRITE (iw, '(T2,A,F16.8,A,F16.8,A,ES13.5)') &
+                              'QTAIM| Sum E_IQA = ', sum_eiqa, &
+                              ' Ha, CP2K E_tot = ', energy%total, &
+                              ' Ha, dE = ', sum_eiqa - REAL(energy%total, C_DOUBLE)
+                        ELSE
+                           WRITE (iw, '(T2,A,F16.8,A)') &
+                              'QTAIM| Sum E_IQA = ', sum_eiqa, ' Ha'
+                        END IF
                      END IF
+                     CALL write_basin_convergence(iw, report, n_unconv)
                   END IF
+                  DEALLOCATE (report)
                END IF
 
                ! Optional QTAIM-WFX-3.0 export + live round-trip parity verification
@@ -695,23 +709,35 @@ CONTAINS
                      wfn_wfx = qtaim_wfn_load_file(c_wfx_path, fmt_wfx, ortho_wfx, &
                                                    perm_wfx, stat_wfx)
                      IF (C_ASSOCIATED(wfn_wfx) .AND. stat_wfx == QTAIM_OK) THEN
-                        ALLOCATE (atoms_wfx(n_atoms))
-                        rc = qtaim_integrate_basins_sym(ctx, wfn_wfx, n_theta, n_phi, n_rad, &
-                                                        compute_iqa, QTAIM_SYM_MAXIMAL, &
-                                                        1_C_INT32_T, atoms_wfx, n_unique_wfx, &
-                                                        C_NULL_PTR, summary_wfx)
-                        max_diff_n = 0.0_C_DOUBLE
-                        max_diff_eiqa = 0.0_C_DOUBLE
-                        DO iatom = 1, n_atoms
-                           max_diff_n = MAX(max_diff_n, &
-                                            ABS(atoms_res(iatom)%N - atoms_wfx(iatom)%N))
-                           max_diff_eiqa = MAX(max_diff_eiqa, &
-                                               ABS(atoms_res(iatom)%E_IQA - atoms_wfx(iatom)%E_IQA))
-                        END DO
-                        WRITE (iw, '(T2,A,ES12.4,A,ES12.4,A,ES12.4)') &
-                           'QTAIM| WFX-3.0 round-trip parity: ortho_wfx=', ortho_wfx, &
-                           ', max|dN|=', max_diff_n, ', max|dE_IQA|=', max_diff_eiqa
-                        DEALLOCATE (atoms_wfx)
+                        ALLOCATE (atoms_wfx(n_atoms), report_wfx(9, n_atoms))
+                        rc = qtaim_host_integrate_basins(ctx, wfn_wfx, atomic_z, atom_xyz, n_theta, &
+                                                         n_phi, n_rad, compute_iqa, &
+                                                         QTAIM_SYM_MAXIMAL, 1_C_INT32_T, atoms_wfx, &
+                                                         n_unique_wfx, C_NULL_PTR, summary_wfx, &
+                                                         report_wfx, n_unconv_wfx)
+                        IF (rc == QTAIM_OK) THEN
+                           max_diff_n = 0.0_C_DOUBLE
+                           max_diff_eiqa = 0.0_C_DOUBLE
+                           DO iatom = 1, n_atoms
+                              max_diff_n = MAX(max_diff_n, &
+                                               ABS(atoms_res(iatom)%N - atoms_wfx(iatom)%N))
+                              max_diff_eiqa = MAX(max_diff_eiqa, &
+                                                  ABS(atoms_res(iatom)%E_IQA - atoms_wfx(iatom)%E_IQA))
+                           END DO
+                           WRITE (iw, '(T2,A,ES12.4,A,ES12.4,A,ES12.4)') &
+                              'QTAIM| WFX-3.0 round-trip parity: ortho_wfx=', ortho_wfx, &
+                              ', max|dN|=', max_diff_n, ', max|dE_IQA|=', max_diff_eiqa
+                           IF (n_unconv_wfx > 0) THEN
+                              WRITE (iw, '(T2,A,I0,A)') 'QTAIM| WARNING: ', n_unconv_wfx, &
+                                 ' atomic basins of the WFX re-read did NOT converge'
+                              CPWARN("QTAIM basin integration of the WFX re-read did not converge")
+                           END IF
+                        ELSE
+                           WRITE (iw, '(T2,A,I0)') &
+                              'QTAIM| WARNING: WFX re-read basin integration failed, status=', rc
+                           CPWARN("QTAIM basin integration of the WFX re-read failed")
+                        END IF
+                        DEALLOCATE (atoms_wfx, report_wfx)
                         CALL qtaim_wfn_destroy(wfn_wfx)
                      END IF
                   END IF
@@ -741,6 +767,43 @@ CONTAINS
 
       CALL timestop(handle)
    END SUBROUTINE write_qtaim_analysis
+
+! **************************************************************************************************
+!> \brief Print the achieved errors and convergence flag of every atomic basin and warn if any basin
+!>        missed the tolerances of the adaptive rule.
+!> \param iw output unit
+!> \param report per-atom report of qtaim_integrate_atom_adaptive_flat
+!> \param n_unconv number of atoms whose angular estimates missed the tolerances
+! **************************************************************************************************
+   SUBROUTINE write_basin_convergence(iw, report, n_unconv)
+      INTEGER, INTENT(IN)                                :: iw
+      REAL(C_DOUBLE), DIMENSION(:, :), INTENT(IN)        :: report
+      INTEGER(C_INT32_T), INTENT(IN)                     :: n_unconv
+
+      INTEGER                                            :: iatom, n_panels
+
+      WRITE (iw, '(T2,A)') &
+         'QTAIM| Basin convergence (tol_N = 5.0E-05 e, tol_E = 3.0E-03 Ha, max. 400000 rays/atom):'
+      WRITE (iw, '(T2,A)') &
+         '  Atom Conv   AngErr N   AngErr E   RadErr N   RadErr L   RadErr E  BadPanels      Rays'
+      DO iatom = 1, SIZE(report, 2)
+         WRITE (iw, '(T2,I6,4X,A1,5ES11.2,I11,I10)') iatom, MERGE("T", "F", report(9, iatom) > 0.5), &
+            report(4, iatom), report(5, iatom), report(1, iatom), report(2, iatom), &
+            report(3, iatom), NINT(report(8, iatom)), NINT(report(6, iatom))
+      END DO
+      n_panels = NINT(SUM(report(8, :)))
+      IF (n_panels > 0) THEN
+         WRITE (iw, '(T2,A,I0,A)') 'QTAIM| NOTE: ', n_panels, &
+            ' radial panels (or rays with over 16 segments) were accepted unconverged'
+      END IF
+      IF (n_unconv > 0) THEN
+         WRITE (iw, '(T2,A,I0,A,I0,A)') 'QTAIM| WARNING: ', n_unconv, ' of ', SIZE(report, 2), &
+            ' atomic basins did NOT converge; their values and the sums are outside tolerance'
+         CPWARN("QTAIM atomic basin integration did not converge")
+      ELSE
+         WRITE (iw, '(T2,A)') 'QTAIM| All atomic basins met the angular tolerances'
+      END IF
+   END SUBROUTINE write_basin_convergence
 
 ! **************************************************************************************************
 !> \brief Unfold CP2K spherical (or Cartesian) MO coefficients into raw unnormalized Keith

@@ -1573,7 +1573,7 @@ list(
 
 list(APPEND CP2K_SRCS_F grpp/libgrpp.F)
 
-list(APPEND CP2K_SRCS_C qtaim/QTAIM.c)
+list(APPEND CP2K_SRCS_C qtaim/QTAIM.c qtaim/qtaim_host_basins.c)
 
 set(CP2K_SRCS_CPP torch_c_api.cpp ace_c_api.cpp)
 
