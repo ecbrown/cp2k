@@ -71,6 +71,7 @@ MODULE qtaim_cp2k_bridge
    INTEGER(C_INT32_T), PARAMETER :: QTAIM_SYM_C1        = 0_C_INT32_T
    INTEGER(C_INT32_T), PARAMETER :: QTAIM_SYM_MAXIMAL   = 1_C_INT32_T
    INTEGER(C_INT32_T), PARAMETER :: QTAIM_OK            = 0_C_INT32_T
+   INTEGER(C_INT32_T), PARAMETER :: QTAIM_ERR_UNSUPPORTED = -8_C_INT32_T
 
    TYPE, BIND(C) :: qtaim_cp_c
       REAL(C_DOUBLE)     :: xyz(3)
@@ -335,7 +336,7 @@ CONTAINS
          cryst_is_met, cryst_nbrc(4), cryst_nk(3), cryst_nkpts, dim_periodic, euler_char, &
          fmt_wfx, is_metallic, max_cps, n_cps, n_edf, n_mo_final, n_prims, n_threads, &
          n_theta, n_phi, n_rad, n_unconv, n_unconv_wfx, n_unique, n_unique_wfx, nbrc(4), &
-         nk_auto(3), perm_rep, &
+         nk_auto(3), perm_rep, rc_basin, &
          perm_wfx, rc, stat_a, stat_b, stat_out, stat_wfx
       INTEGER(C_INT32_T), ALLOCATABLE, DIMENSION(:)      :: edf_atom, edf_type, prim_ctr, prim_typ
       INTEGER(C_INT32_T), ALLOCATABLE, DIMENSION(:, :), &
@@ -613,6 +614,11 @@ CONTAINS
                IF (n_edf > 0_C_INT32_T) THEN
                   rc = qtaim_wfn_set_edf_primitives(wfn, n_edf, edf_atom, edf_type, &
                                                     edf_exp, edf_coeff)
+                  IF (rc /= QTAIM_OK) THEN
+                     WRITE (iw, '(T2,A,I0)') &
+                        'QTAIM| WARNING: the core <EDF> primitives were refused, status=', rc
+                     CPWARN("QTAIM refused the core EDF primitives; the density lacks the core")
+                  END IF
                   WRITE (iw, '(T2,A,I0,A,F10.4,A)') &
                      'QTAIM| Attached ', n_edf, &
                      ' GTH core <EDF> Gaussian primitives restoring ', core_nelec, ' core e-'
@@ -638,6 +644,14 @@ CONTAINS
                         '] rho=', cps(j)%rho, ' lap=', cps(j)%laplacian
                   END DO
                   DEALLOCATE (cps)
+                  IF (n_cps < 0) THEN
+                     WRITE (iw, '(T2,A,I0)') 'QTAIM| WARNING: critical-point search failed, status=', n_cps
+                     CPWARN("QTAIM critical-point search failed")
+                  ELSE IF (euler_char /= 1) THEN
+                     WRITE (iw, '(T2,A)') &
+                        'QTAIM| WARNING: Poincare-Hopf sum is not 1: critical points are missing'
+                     CPWARN("QTAIM critical-point search is incomplete (Poincare-Hopf sum is not 1)")
+                  END IF
 
                   IF (do_iqa) THEN
                      compute_iqa = 1_C_INT32_T
@@ -650,7 +664,8 @@ CONTAINS
                                                    n_rad, compute_iqa, QTAIM_SYM_MAXIMAL, &
                                                    1_C_INT32_T, atoms_res, n_unique, C_NULL_PTR, &
                                                    summary, report, n_unconv)
-                  IF (rc /= QTAIM_OK) THEN
+                  rc_basin = rc
+                  IF (rc /= QTAIM_OK .AND. rc /= QTAIM_ERR_UNSUPPORTED) THEN
                      WRITE (iw, '(T2,A,I0)') &
                         'QTAIM| WARNING: basin integration failed, no atomic results, status=', rc
                      CPWARN("QTAIM basin integration failed; no atomic results were produced")
@@ -689,6 +704,12 @@ CONTAINS
                               'QTAIM| Sum E_IQA = ', sum_eiqa, ' Ha'
                         END IF
                      END IF
+                     IF (rc_basin == QTAIM_ERR_UNSUPPORTED) THEN
+                        WRITE (iw, '(T2,A)') &
+                           'QTAIM| WARNING: IQA not available (status -8): the data do not determine the', &
+                           'QTAIM| pair density (e.g. fractional occupations); V_IQA and E_IQA are NaN'
+                        CPWARN("QTAIM IQA energies are not available: pair density undetermined")
+                     END IF
                      CALL write_basin_convergence(iw, report, n_unconv)
                   END IF
                   DEALLOCATE (report)
@@ -715,7 +736,7 @@ CONTAINS
                                                          QTAIM_SYM_MAXIMAL, 1_C_INT32_T, atoms_wfx, &
                                                          n_unique_wfx, C_NULL_PTR, summary_wfx, &
                                                          report_wfx, n_unconv_wfx)
-                        IF (rc == QTAIM_OK) THEN
+                        IF (rc == QTAIM_OK .OR. rc == QTAIM_ERR_UNSUPPORTED) THEN
                            max_diff_n = 0.0_C_DOUBLE
                            max_diff_eiqa = 0.0_C_DOUBLE
                            DO iatom = 1, n_atoms
@@ -724,9 +745,16 @@ CONTAINS
                               max_diff_eiqa = MAX(max_diff_eiqa, &
                                                   ABS(atoms_res(iatom)%E_IQA - atoms_wfx(iatom)%E_IQA))
                            END DO
-                           WRITE (iw, '(T2,A,ES12.4,A,ES12.4,A,ES12.4)') &
-                              'QTAIM| WFX-3.0 round-trip parity: ortho_wfx=', ortho_wfx, &
-                              ', max|dN|=', max_diff_n, ', max|dE_IQA|=', max_diff_eiqa
+                           IF (rc == QTAIM_OK .AND. rc_basin == QTAIM_OK) THEN
+                              WRITE (iw, '(T2,A,ES12.4,A,ES12.4,A,ES12.4)') &
+                                 'QTAIM| WFX-3.0 round-trip parity: ortho_wfx=', ortho_wfx, &
+                                 ', max|dN|=', max_diff_n, ', max|dE_IQA|=', max_diff_eiqa
+                           ELSE
+                              WRITE (iw, '(T2,A,ES12.4,A,ES12.4,A,I0,A,I0)') &
+                                 'QTAIM| WFX-3.0 round-trip: ortho_wfx=', ortho_wfx, ', max|dN|=', max_diff_n, &
+                                 ', dE_IQA not available; status in memory=', rc_basin, ', file=', rc
+                              CPWARN("QTAIM WFX re-read: IQA energies could not be compared")
+                           END IF
                            IF (n_unconv_wfx > 0) THEN
                               WRITE (iw, '(T2,A,I0,A)') 'QTAIM| WARNING: ', n_unconv_wfx, &
                                  ' atomic basins of the WFX re-read did NOT converge'
@@ -739,6 +767,11 @@ CONTAINS
                         END IF
                         DEALLOCATE (atoms_wfx, report_wfx)
                         CALL qtaim_wfn_destroy(wfn_wfx)
+                     ELSE
+                        WRITE (iw, '(T2,A,I0)') &
+                           'QTAIM| WARNING: the exported WFX file could not be re-read, status=', stat_wfx
+                        CPWARN("QTAIM could not re-read its exported WFX file")
+                        IF (C_ASSOCIATED(wfn_wfx)) CALL qtaim_wfn_destroy(wfn_wfx)
                      END IF
                   END IF
                   IF (ALLOCATED(c_wfx_path)) DEALLOCATE (c_wfx_path)
