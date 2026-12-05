@@ -1,0 +1,1 @@
+"h2p_asym.inp" = [{matcher = "QTAIM_N_atom1", tol = 1e-6, ref = 0.0}, {matcher = "QTAIM_N_atom2", tol = 1e-6, ref = 1.0}]

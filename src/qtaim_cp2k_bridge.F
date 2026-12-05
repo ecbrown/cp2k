@@ -144,6 +144,15 @@ MODULE qtaim_cp2k_bridge
          TYPE(C_PTR)               :: ctx
       END FUNCTION qtaim_ctx_create
 
+      FUNCTION qtaim_wfn_set_cumulant_modes(wfn, n_modes, mode_lambdas, mode_ao_mats) &
+         BIND(C, NAME="qtaim_wfn_set_cumulant_modes") RESULT(rc)
+         IMPORT :: C_DOUBLE, C_INT32_T, C_PTR
+         TYPE(C_PTR), VALUE             :: wfn
+         INTEGER(C_INT32_T), VALUE      :: n_modes
+         REAL(C_DOUBLE), INTENT(IN)     :: mode_lambdas(*), mode_ao_mats(*)
+         INTEGER(C_INT32_T)             :: rc
+      END FUNCTION qtaim_wfn_set_cumulant_modes
+
       SUBROUTINE qtaim_ctx_destroy(ctx) BIND(C, NAME="qtaim_ctx_destroy")
          IMPORT :: C_PTR
          TYPE(C_PTR), VALUE :: ctx
@@ -336,7 +345,7 @@ CONTAINS
          cryst_is_met, cryst_nbrc(4), cryst_nk(3), cryst_nkpts, dim_periodic, euler_char, &
          fmt_wfx, is_metallic, max_cps, n_cps, n_edf, n_mo_final, n_prims, n_threads, &
          n_theta, n_phi, n_rad, n_unconv, n_unconv_wfx, n_unique, n_unique_wfx, nbrc(4), &
-         nk_auto(3), perm_rep, rc_basin, &
+         nk_auto(3), perm_rep, rc_basin, n_spin(2), &
          perm_wfx, rc, stat_a, stat_b, stat_out, stat_wfx
       INTEGER(C_INT32_T), ALLOCATABLE, DIMENSION(:)      :: edf_atom, edf_type, prim_ctr, prim_typ
       INTEGER(C_INT32_T), ALLOCATABLE, DIMENSION(:, :), &
@@ -351,7 +360,8 @@ CONTAINS
       REAL(C_DOUBLE), ALLOCATABLE, DIMENSION(:)          :: atomic_z, edf_coeff, edf_exp, &
                                                             mo_occ_final, prim_exp, zeff_arr
       REAL(C_DOUBLE), ALLOCATABLE, DIMENSION(:, :)       :: atom_xyz, cryst_atoms, cryst_atoms_c1, &
-                                                            mo_prim_final, report, report_wfx
+                                                            mo_prim_final, report, report_wfx, &
+                                                            spin_rows
       REAL(KIND=dp)                                      :: homo_ev, lumo_ev, max_occ, occ_val, zeff
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: raw_mos
       TYPE(cell_type), POINTER                           :: cell
@@ -584,7 +594,7 @@ CONTAINS
                                            atomic_z, atom_xyz, is_periodic, n_prims, prim_ctr, &
                                            prim_typ, prim_lxyz, use_explicit_lxyz, prim_exp, &
                                            n_mo_final, mo_occ_final, mo_prim_final, &
-                                           ortho_a, ortho_b, stat_a, stat_b)
+                                           ortho_a, ortho_b, stat_a, stat_b, spin_rows, n_spin)
 
             IF (use_explicit_lxyz) THEN
                lxyz_ptr = C_LOC(prim_lxyz(1, 1))
@@ -624,6 +634,11 @@ CONTAINS
                      ' GTH core <EDF> Gaussian primitives restoring ', core_nelec, ' core e-'
                END IF
                target_nelec = val_nelec + core_nelec
+
+               ! unrestricted determinant: the spin-summed natural orbitals do not fix the exchange
+               IF (ALLOCATED(spin_rows)) THEN
+                  CALL set_spin_exchange(wfn, iw, spin_rows, n_spin, perm_rep)
+               END IF
 
                WRITE (iw, '(T2,A,I0,A,I0,A,F12.6,A,ES12.4,A,I0)') &
                   'QTAIM| Unfolded n_prims=', n_prims, ', n_NO=', n_mo_final, &
@@ -787,6 +802,7 @@ CONTAINS
 
             IF (ALLOCATED(prim_ctr)) DEALLOCATE (prim_ctr, prim_typ, prim_lxyz, prim_exp)
             IF (ALLOCATED(mo_occ_final)) DEALLOCATE (mo_occ_final, mo_prim_final)
+            IF (ALLOCATED(spin_rows)) DEALLOCATE (spin_rows)
          END IF
 
          WRITE (iw, '(T2,A)') &
@@ -800,6 +816,75 @@ CONTAINS
 
       CALL timestop(handle)
    END SUBROUTINE write_qtaim_analysis
+
+! **************************************************************************************************
+!> \brief Give libqtaim the exchange of an unrestricted determinant, -sum_spin |gamma_spin(r1,r2)|^2,
+!>        as explicit cumulant modes in the primitive basis: one mode per pair i <= j of occupied
+!>        orbitals of equal spin, M = (c_i c_j^T + c_j c_i^T)/2 (times sqrt(2) for i < j), lambda = -1.
+!> \param wfn libqtaim wavefunction handle
+!> \param iw output unit
+!> \param spin_rows primitive coefficients of the occupied alpha, then beta, orbitals
+!> \param n_spin numbers of occupied alpha and beta orbitals
+!> \param perm_rep nonzero if the constructor reordered primitives, in which case nothing is set
+! **************************************************************************************************
+   SUBROUTINE set_spin_exchange(wfn, iw, spin_rows, n_spin, perm_rep)
+      TYPE(C_PTR), INTENT(IN)                            :: wfn
+      INTEGER, INTENT(IN)                                :: iw
+      REAL(C_DOUBLE), DIMENSION(:, :), INTENT(IN)        :: spin_rows
+      INTEGER(C_INT32_T), INTENT(IN)                     :: n_spin(2), perm_rep
+
+      REAL(KIND=dp), PARAMETER                           :: max_doubles = 5.0E8_dp
+
+      INTEGER                                            :: i, ifirst, ilast, ispin, j, m, mu, &
+                                                            n_modes, n_prims
+      INTEGER(C_INT32_T)                                 :: rc
+      REAL(C_DOUBLE)                                     :: fac
+      REAL(C_DOUBLE), ALLOCATABLE, DIMENSION(:)          :: lambdas
+      REAL(C_DOUBLE), ALLOCATABLE, DIMENSION(:, :, :)    :: modes
+
+      n_prims = SIZE(spin_rows, 1)
+      n_modes = (n_spin(1)*(n_spin(1) + 1) + n_spin(2)*(n_spin(2) + 1))/2
+      IF (perm_rep /= 0_C_INT32_T) THEN
+         WRITE (iw, '(T2,A)') &
+            'QTAIM| Unrestricted exchange not set: libqtaim reordered the primitives'
+         RETURN
+      END IF
+      IF (REAL(n_modes, dp)*REAL(n_prims, dp)**2 > max_doubles) THEN
+         WRITE (iw, '(T2,A,I0,A,I0,A)') 'QTAIM| Unrestricted exchange not set: ', n_modes, &
+            ' modes of ', n_prims, ' x primitives exceed the 4 GB limit of this bridge'
+         RETURN
+      END IF
+
+      ALLOCATE (lambdas(n_modes), modes(n_prims, n_prims, n_modes))
+      m = 0
+      ifirst = 1
+      DO ispin = 1, 2
+         ilast = ifirst + n_spin(ispin) - 1
+         DO i = ifirst, ilast
+            DO j = i, ilast
+               m = m + 1
+               lambdas(m) = -1.0_C_DOUBLE
+               fac = 0.5_C_DOUBLE
+               IF (i /= j) fac = 0.5_C_DOUBLE*SQRT(2.0_C_DOUBLE)
+               DO mu = 1, n_prims
+                  modes(:, mu, m) = fac*(spin_rows(:, i)*spin_rows(mu, j) + &
+                                         spin_rows(:, j)*spin_rows(mu, i))
+               END DO
+            END DO
+         END DO
+         ifirst = ilast + 1
+      END DO
+
+      rc = qtaim_wfn_set_cumulant_modes(wfn, INT(n_modes, C_INT32_T), lambdas, modes)
+      IF (rc == QTAIM_OK) THEN
+         WRITE (iw, '(T2,A,I0,A,I0,A)') 'QTAIM| Unrestricted determinant exchange set from ', &
+            n_spin(1), ' alpha and ', n_spin(2), ' beta orbitals'
+      ELSE
+         WRITE (iw, '(T2,A,I0)') 'QTAIM| WARNING: unrestricted exchange was refused, status=', rc
+         CPWARN("QTAIM refused the unrestricted exchange; IQA is not available")
+      END IF
+      DEALLOCATE (lambdas, modes)
+   END SUBROUTINE set_spin_exchange
 
 ! **************************************************************************************************
 !> \brief Print the achieved errors and convergence flag of every atomic basin and warn if any basin
@@ -816,7 +901,7 @@ CONTAINS
       INTEGER                                            :: iatom, n_panels
 
       WRITE (iw, '(T2,A)') &
-         'QTAIM| Basin convergence (tol_N = 5.0E-05 e, tol_E = 3.0E-03 Ha, max. 400000 rays/atom):'
+         'QTAIM| Basin convergence (tol_N = 5.0E-05 e, tol_E = 3.0E-04 Ha, max. 400000 rays/atom):'
       WRITE (iw, '(T2,A)') &
          '  Atom Conv   AngErr N   AngErr E   RadErr N   RadErr L   RadErr E  BadPanels      Rays'
       DO iatom = 1, SIZE(report, 2)
@@ -848,7 +933,7 @@ CONTAINS
                                         atomic_z, atom_xyz, is_periodic, n_prims, prim_ctr, &
                                         prim_typ, prim_lxyz, use_explicit_lxyz, prim_exp, &
                                         n_mo_final, mo_occ_final, mo_prim_final, &
-                                        ortho_a, ortho_b, stat_a, stat_b)
+                                        ortho_a, ortho_b, stat_a, stat_b, spin_rows, n_spin)
       INTEGER, INTENT(IN)                                :: n_atoms
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
@@ -872,6 +957,9 @@ CONTAINS
          INTENT(OUT)                                     :: mo_prim_final
       REAL(C_DOUBLE), INTENT(OUT)                        :: ortho_a, ortho_b
       INTEGER(C_INT32_T), INTENT(OUT)                    :: stat_a, stat_b
+      REAL(C_DOUBLE), ALLOCATABLE, DIMENSION(:, :), &
+         INTENT(OUT)                                     :: spin_rows
+      INTEGER(C_INT32_T), INTENT(OUT)                    :: n_spin(2)
 
       INTEGER :: i, iatom, icgf, ico, ikind, imo, info, ip, ipgf, irow, iset, isgf, ishell, &
          ispin, j, k, lshell, lwork, m_tot, max_l, n_occ_a, n_occ_b, n_pos, ncgf, nmo_s, &
@@ -895,6 +983,7 @@ CONTAINS
       ortho_b = 0.0_C_DOUBLE
       stat_a = QTAIM_OK
       stat_b = QTAIM_OK
+      n_spin = 0_C_INT32_T
       use_explicit_lxyz = .FALSE.
 
       CALL get_qs_kind_set(qs_kind_set, ncgf=ncgf, nsgf=nsgf)
@@ -1045,6 +1134,16 @@ CONTAINS
 
          DEALLOCATE (smatrix, cmatrix)
       END DO
+
+      ! keep the alpha and beta rows of an unrestricted determinant (every occupation 0 or 1)
+      IF (SIZE(mos) == 2 .AND. .NOT. is_periodic .AND. k > 0) THEN
+         IF (ALL(ABS(d_occ(1:k) - 1.0_dp) < 1.0E-6_dp)) THEN
+            ALLOCATE (spin_rows(n_prims, k))
+            spin_rows(:, :) = REAL(v_prim(:, 1:k), C_DOUBLE)
+            n_spin(1) = INT(MIN(n_occ_a, k), C_INT32_T)
+            n_spin(2) = INT(k, C_INT32_T) - n_spin(1)
+         END IF
+      END IF
 
       ! 5. RKS (single spin channel): pass raw unfolded MOs directly without modification
       IF (SIZE(mos) == 1 .OR. n_occ_b == 0) THEN

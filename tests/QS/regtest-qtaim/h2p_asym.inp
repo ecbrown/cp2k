@@ -1,0 +1,70 @@
+# H2+ with the protons 10 angstrom apart and unequal basis sets: the electron is on H2.
+# The nuclear frame is inversion symmetric, the density is not: the QTAIM basins must be
+# N = 0 and 1 (reusing one atom for the other by symmetry would give two electrons).
+# Unrestricted Hartree-Fock: the bridge supplies the determinant exchange to libqtaim.
+&GLOBAL
+  PROJECT h2p_asym
+  RUN_TYPE ENERGY
+  PRINT_LEVEL LOW
+&END GLOBAL
+&FORCE_EVAL
+  METHOD QUICKSTEP
+  &DFT
+    UKS T
+    MULTIPLICITY 2
+    CHARGE 1
+    BASIS_SET_FILE_NAME EMSL_BASIS_SETS
+    POTENTIAL_FILE_NAME POTENTIAL
+    &QS
+      METHOD GAPW
+      EPS_DEFAULT 1.0E-14
+    &END QS
+    &MGRID
+      CUTOFF 600
+      REL_CUTOFF 70
+    &END MGRID
+    &POISSON
+      PERIODIC NONE
+      PSOLVER MT
+    &END POISSON
+    &SCF
+      SCF_GUESS ATOMIC
+      EPS_SCF 1.0E-8
+      MAX_SCF 100
+    &END SCF
+    &XC
+      &XC_FUNCTIONAL NONE
+      &END XC_FUNCTIONAL
+      &HF
+        FRACTION 1.0
+        &SCREENING
+          EPS_SCHWARZ 1.0E-12
+        &END SCREENING
+      &END HF
+    &END XC
+    &PRINT
+      &QTAIM ON
+      &END QTAIM
+    &END PRINT
+  &END DFT
+  &SUBSYS
+    &CELL
+      ABC 12.0 12.0 24.0
+      PERIODIC NONE
+    &END CELL
+    &COORD
+      H1  6.000000   6.000000   7.000000
+      H2  6.000000   6.000000  17.000000
+    &END COORD
+    &KIND H1
+      ELEMENT H
+      BASIS_SET 3-21G*
+      POTENTIAL ALL
+    &END KIND
+    &KIND H2
+      ELEMENT H
+      BASIS_SET 6-31G*
+      POTENTIAL ALL
+    &END KIND
+  &END SUBSYS
+&END FORCE_EVAL
