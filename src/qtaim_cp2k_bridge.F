@@ -346,7 +346,7 @@ CONTAINS
          fmt_wfx, is_metallic, max_cps, n_cps, n_edf, n_mo_final, n_prims, n_threads, &
          n_theta, n_phi, n_rad, n_unconv, n_unconv_wfx, n_unique, n_unique_wfx, nbrc(4), &
          nk_auto(3), perm_rep, rc_basin, n_spin(2), &
-         perm_wfx, rc, stat_a, stat_b, stat_out, stat_wfx
+         perm_wfx, rc, rc_c1, rc_torus, stat_a, stat_b, stat_out, stat_wfx
       INTEGER(C_INT32_T), ALLOCATABLE, DIMENSION(:)      :: edf_atom, edf_type, prim_ctr, prim_typ
       INTEGER(C_INT32_T), ALLOCATABLE, DIMENSION(:, :), &
          TARGET                                          :: prim_lxyz
@@ -362,7 +362,8 @@ CONTAINS
       REAL(C_DOUBLE), ALLOCATABLE, DIMENSION(:, :)       :: atom_xyz, cryst_atoms, cryst_atoms_c1, &
                                                             mo_prim_final, report, report_wfx, &
                                                             spin_rows
-      REAL(KIND=dp)                                      :: homo_ev, lumo_ev, max_occ, occ_val, zeff
+      REAL(KIND=dp)                                      :: homo_ev, lumo_ev, max_occ, min_a, model_a, &
+                                                            occ_val, zeff
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: raw_mos
       TYPE(cell_type), POINTER                           :: cell
       TYPE(cp_fm_type)                                   :: export_coeff
@@ -543,45 +544,104 @@ CONTAINS
             END IF
 
             IF (use_native_crystal) THEN
+               ! libqtaim's two crystal models take only the cell volume V, with the lattice constant
+               ! a = (2V)^(1/3) for BCC Li and (4V)^(1/3) for rock-salt LiH; atoms and cell shape are unused.
+               ! Since 1.7.1 they refuse cells whose lattice sums would be cut short (a <= min_a)
+               IF (n_atoms == 1) THEN
+                  model_a = (2.0_dp*ABS(cell%deth))**(1.0_dp/3.0_dp)
+                  min_a = 5.728312_dp
+                  WRITE (iw, '(T2,A,F12.6,A)') &
+                     'QTAIM| Built-in libqtaim BCC Li model, a =', model_a, ' bohr (from the cell volume)'
+               ELSE
+                  model_a = (4.0_dp*ABS(cell%deth))**(1.0_dp/3.0_dp)
+                  min_a = 7.137742_dp
+                  WRITE (iw, '(T2,A,F12.6,A)') &
+                     'QTAIM| Built-in libqtaim rock-salt LiH model, a =', model_a, ' bohr (from the cell volume)'
+               END IF
                cr_ptr = qtaim_crystal_from_caveman(INT(n_atoms, C_INT32_T), atomic_z, &
                                                    atom_xyz, lat_vec9)
                IF (C_ASSOCIATED(cr_ptr)) THEN
                   rc = qtaim_crystal_kgrid_info(cr_ptr, cryst_dim, cryst_nk, cryst_nkpts, &
                                                 band_gap_ha, cryst_is_met)
                   rc = qtaim_crystal_verify_ws_zero_flux(cr_ptr, 8_C_INT32_T, face_flux)
-                  rc = qtaim_crystal_torus_topology(cr_ptr, cryst_nbrc, cryst_euler)
+                  rc_torus = qtaim_crystal_torus_topology(cr_ptr, cryst_nbrc, cryst_euler)
                   ALLOCATE (cryst_atoms(8, n_atoms), cryst_atoms_c1(8, n_atoms))
                   rc = qtaim_crystal_integrate_cell_flat(ctx, cr_ptr, n_theta, n_phi, n_rad, &
                                                          QTAIM_SYM_MAXIMAL, cryst_atoms, &
                                                          cryst_summary)
-                  rc = qtaim_crystal_integrate_cell_flat(ctx, cr_ptr, n_theta, n_phi, n_rad, &
-                                                         QTAIM_SYM_C1, cryst_atoms_c1, &
-                                                         cryst_summary_c1)
+                  rc_c1 = qtaim_crystal_integrate_cell_flat(ctx, cr_ptr, n_theta, n_phi, n_rad, &
+                                                            QTAIM_SYM_C1, cryst_atoms_c1, &
+                                                            cryst_summary_c1)
                   WRITE (iw, '(T2,A,3(1X,I0),A,I0,A,F10.6,A,I0,A)') &
                      'QTAIM| Bloch crystal k-mesh:', cryst_nk(1), cryst_nk(2), cryst_nk(3), &
                      ' (N_k=', cryst_nkpts, ', gap=', band_gap_ha, ' Ha, metal=', cryst_is_met, ')'
                   WRITE (iw, '(T2,A,ES12.4,A,ES12.4)') &
                      'QTAIM| Wigner-Seitz mirror zero-flux |grad(rho).n|: face1=', &
                      face_flux(1), ', face2=', face_flux(2)
-                  WRITE (iw, '(T2,A,4(1X,I0),A,I0)') &
-                     'QTAIM| Torus critical points (n,b,r,c) =', cryst_nbrc(1), cryst_nbrc(2), &
-                     cryst_nbrc(3), cryst_nbrc(4), ' => chi(T^3) = ', cryst_euler
-                  WRITE (iw, '(T2,A)') &
-                     'QTAIM| Periodic Primitive-Cell Basins (Maximal Wedge & C1 Verified):'
-                  WRITE (iw, '(T2,A)') &
-                     '  Atom   Z      N(Omega)       Q(Omega)        G(Ha)          K(Ha)          L(Ha)       r_BCP'
-                  DO iatom = 1, n_atoms
-                     WRITE (iw, '(T2,I5,1X,F5.1,2F15.8,3F15.8,F10.5)') &
-                        iatom, cryst_atoms(1, iatom), cryst_atoms(2, iatom), &
-                        cryst_atoms(3, iatom), cryst_atoms(5, iatom), cryst_atoms(6, iatom), &
-                        cryst_atoms(7, iatom), cryst_atoms(8, iatom)
-                  END DO
-                  WRITE (iw, '(T2,A,ES13.5,A,ES13.5,A,ES13.5)') &
-                     'QTAIM| Crystal closure dN=', cryst_summary(1), &
-                     ', sum(L)=', cryst_summary(2), &
-                     ', max|Sym-C1| dN=', MAXVAL(ABS(cryst_atoms(2, :) - cryst_atoms_c1(2, :)))
+                  IF (rc_torus == QTAIM_OK) THEN
+                     WRITE (iw, '(T2,A,4(1X,I0),A,I0)') &
+                        'QTAIM| Torus critical points (n,b,r,c) =', cryst_nbrc(1), cryst_nbrc(2), &
+                        cryst_nbrc(3), cryst_nbrc(4), ' => chi(T^3) = ', cryst_euler
+                     IF (cryst_euler /= 0) THEN
+                        WRITE (iw, '(T2,A)') &
+                           'QTAIM| WARNING: chi(T^3) is not 0: these torus critical points are wrong'
+                        CPWARN("QTAIM crystal torus topology has a nonzero Euler characteristic")
+                     END IF
+                  ELSE
+                     ! nothing is written by a refused call
+                     WRITE (iw, '(T2,A,I0)') &
+                        'QTAIM| WARNING: torus critical points not classified, status=', rc_torus
+                     IF (rc_torus == QTAIM_ERR_UNSUPPORTED) THEN
+                        WRITE (iw, '(T2,A)') &
+                           'QTAIM|   (the cubic group does not map the lattice, atoms and k set onto themselves)'
+                     END IF
+                     CPWARN("QTAIM crystal torus topology is not available")
+                  END IF
+                  IF (rc == QTAIM_OK .AND. rc_c1 == QTAIM_OK) THEN
+                     ! where the cubic group is not kept both modes integrate the full sphere, r_BCP is NaN
+                     IF (rc_torus == QTAIM_ERR_UNSUPPORTED) THEN
+                        WRITE (iw, '(T2,A)') &
+                           'QTAIM| Periodic Primitive-Cell Basins (full sphere in both modes, no r_BCP):'
+                     ELSE
+                        WRITE (iw, '(T2,A)') &
+                           'QTAIM| Periodic Primitive-Cell Basins (Maximal Wedge & C1 Verified):'
+                     END IF
+                     WRITE (iw, '(T2,A)') &
+                        '  Atom   Z      N(Omega)       Q(Omega)        G(Ha)          K(Ha)          L(Ha)       r_BCP'
+                     DO iatom = 1, n_atoms
+                        WRITE (iw, '(T2,I5,1X,F5.1,2F15.8,3F15.8,F10.5)') &
+                           iatom, cryst_atoms(1, iatom), cryst_atoms(2, iatom), &
+                           cryst_atoms(3, iatom), cryst_atoms(5, iatom), cryst_atoms(6, iatom), &
+                           cryst_atoms(7, iatom), cryst_atoms(8, iatom)
+                     END DO
+                     WRITE (iw, '(T2,A,ES13.5,A,ES13.5,A,ES13.5)') &
+                        'QTAIM| Crystal closure dN=', cryst_summary(1), &
+                        ', sum(L)=', cryst_summary(2), &
+                        ', max|Sym-C1| dN=', MAXVAL(ABS(cryst_atoms(2, :) - cryst_atoms_c1(2, :)))
+                  ELSE
+                     WRITE (iw, '(T2,A,I0,A,I0)') &
+                        'QTAIM| WARNING: crystal basin integration failed, status=', rc, ', C1 status=', rc_c1
+                     CPWARN("QTAIM crystal basin integration failed; no crystal basins were produced")
+                  END IF
+                  IF (n_atoms == 2 .AND. model_a > 22.0_dp/SQRT(3.0_dp)) THEN
+                     WRITE (iw, '(T2,A)') &
+                        'QTAIM| WARNING: rock-salt LiH above a = 12.70 bohr: the lattice sums of the model drop'
+                     WRITE (iw, '(T2,A)') &
+                        'QTAIM|   hydrogen images and its basin populations are wrong (libqtaim 1.7.1)'
+                     CPWARN("QTAIM rock-salt LiH basin populations are wrong above a = 12.70 bohr")
+                  END IF
                   DEALLOCATE (cryst_atoms, cryst_atoms_c1)
                   CALL qtaim_crystal_destroy(cr_ptr)
+               ELSE
+                  IF (model_a <= min_a) THEN
+                     WRITE (iw, '(T2,A,F10.6,A)') &
+                        'QTAIM| WARNING: libqtaim refuses this cell: its lattice sums would be cut short for a <=', &
+                        min_a, ' bohr'
+                  ELSE
+                     WRITE (iw, '(T2,A)') 'QTAIM| WARNING: libqtaim could not build the crystal model'
+                  END IF
+                  WRITE (iw, '(T2,A)') 'QTAIM| No native crystal analysis was made'
+                  CPWARN("QTAIM refused the native crystal model; no crystal analysis")
                END IF
             END IF
          END IF
