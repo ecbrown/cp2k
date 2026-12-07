@@ -7,7 +7,7 @@
 
 ! **************************************************************************************************
 !> \brief Direct ISO_C_BINDING in-memory bridge between CP2K Quickstep (GPW/GAPW/PBC) and the
-!>        amalgamated ISO C17 QTAIM library (src/qtaim/{QTAIM.h,QTAIM.c}), supporting certified
+!>        amalgamated ISO C17 QTAIM library (src/qtaim/{qtaim.h,qtaim.c}), supporting certified
 !>        critical-point topology, symmetry-projected zero-flux Bader basins, local 3D
 !>        punctured-Maxwell IQA, GTH <EDF> core-electron restoration, automatic Gamma-centered
 !>        periodic k-grid selection, periodic crystal topology, and QTAIM-WFX-3.0 export.
